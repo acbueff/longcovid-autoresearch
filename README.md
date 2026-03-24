@@ -5,9 +5,13 @@ connecting complement dysregulation and coagulation to neuroinflammation via
 blood-brain barrier disruption. Adapts Karpathy's autoresearch pattern for
 computational biology.
 
-**Core hypothesis**: The self-reinforcing complement-coagulation-BBB feedback cycle
-drives persistent neuroinflammation in long-COVID. Identifying the minimal intervention
-that breaks this cycle — computationally, before expensive clinical trials — is the goal.
+**Core hypothesis**: The self-reinforcing complement-coagulation-**mast cell**-BBB feedback cycle
+drives persistent neuroinflammation in long-COVID. Mast cells are the missing amplification node:
+activated by C5a (0.65 nM in long-COVID, exceeding the 0.47 nM EC50) and thrombin (PAR1),
+they release tryptase which cleaves C3/C5 directly — creating a positive feedforward loop that
+sustains complement dysregulation independently of the initial viral trigger.
+Identifying the minimal intervention that breaks this cycle — computationally, before expensive
+clinical trials — is the goal.
 
 ---
 
@@ -109,6 +113,7 @@ longcovid-autoresearch/
 │   │   ├── coagulation.py       # Hockin-Mann/Wajima SBML wrappers
 │   │   ├── complement.py        # Liu2011/Caruso2020 complement wrappers
 │   │   ├── bbb_module.py        # De novo BBB ODE module (tight junction + permeability + microglia)
+│   │   ├── mast_cell_module.py  # Mast cell 4-ODE module (C5aR1/C3aR/PAR1 → Ca²⁺ → DG → histamine/tryptase)
 │   │   ├── neuroinflammation.py # Microglial M1/M2 dynamics
 │   │   ├── coupling.py          # Inter-module coupling equations
 │   │   └── covid_params.py      # Published COVID-adapted parameter values
@@ -196,7 +201,26 @@ Everything else reads from `config.py`.
 - Thomas et al. *Nature Cardiovascular Research* 2024 — endothelial dysfunction markers
 - Rubin et al. *Brain, Behavior, and Immunity* 2025 — >2yr elevated BBB permeability
 - Ye et al. *PLOS Computational Biology* 2022 — COVID-adapted coagulation ODE model
+- Baillie et al. *Med* 2024 — long-COVID C5a ~0.65 nM exceeds mast cell activation threshold
+- Fukuoka et al. *Allergol Int* 2008 — tryptase-mediated C3/C5 cleavage kinetics
+- Wechsler et al. *JACI* 2022 — active tryptase AUC = 0.84 for PASC (mast cell biomarker)
+- Momtazmanesh et al. *Sci Rep* 2023 — famotidine 40 mg BID improves cognition (p < 0.001)
+- Scher et al. *Nature Neuroscience* 2023 — 17 mast cells/mm² perivascular in human dura
 - Karpathy autoresearch: `github.com/karpathy/autoresearch` (architectural inspiration)
 - Talk2BioModels: `github.com/VirtualPatientEngine/AIAgents4Pharma` (SBML + LLM interface)
 - Full literature review: [docs/research_review.md](docs/research_review.md)
 - Execution plan: [docs/research_plan.md](docs/research_plan.md)
+
+## Therapeutic simulation targets
+
+| Intervention | Mechanism | Status |
+|---|---|---|
+| Eculizumab | C5 block (C5a + MAC) | Approved PNH/aHUS |
+| Avacopan | C5aR1 antagonist | Approved ANCA vasculitis |
+| Anti-fibrin 5B8 | Fibrin neuroinflammatory epitope | Phase 1 (Therini Bio) |
+| Tocilizumab | IL-6 receptor block | Approved COVID-19 |
+| Heparin | Antithrombin potentiation | Standard anticoagulant |
+| **Famotidine** | **H2R antagonist (mast cell)** | **Cognitive RCT data (Momtazmanesh 2023)** |
+| Dual H1/H2 blockade | Cetirizine + famotidine | Preclinical hypothesis |
+| Cromolyn | Mast cell stabiliser | Preclinical hypothesis |
+| Omalizumab | Anti-IgE (indirect MC effect) | Approved allergic asthma |

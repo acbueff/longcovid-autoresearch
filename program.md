@@ -80,13 +80,65 @@ These are the values `evaluate.py` scores against. At 6 months, active long-COVI
 4. **Microglial activation follows BBB disruption** (requires permeability to rise first)
 5. **The model should be bistable**: run from healthy IC → resolution; run from COVID IC → persistence
 
-### Five intervention targets (for Phase 4)
+### Six intervention targets (for Phase 4)
 
 1. Eculizumab: complete C5 block (`C5_cleavage_rate` × 0.0)
 2. Avacopan: 90% C5aR1 block (`C5a_signaling` × 0.1)
 3. Anti-fibrin 5B8: 90% fibrin neuroinflammatory block
 4. Tocilizumab: 90% IL-6 receptor block
 5. Heparin: 80% thrombin generation reduction
+6. **Famotidine** (H2R antagonist, 40 mg BID): reduces histamine-driven BBB disruption and CNS effects; `apply_famotidine(params, dose_mg=40)` in `mast_cell_module.py`
+
+---
+
+## Mast cell biology constraints
+
+**Mast cells are the missing amplification node.** They sit at the intersection of complement and coagulation, acting as both sensors and amplifiers of the thromboinflammatory cycle.
+
+### Key facts for the model
+
+1. **Receptor pharmacology (critical for parameter tuning)**
+   - C5aR1 EC50 for Ca²⁺ = **0.47 nM** (Baillie 2024); long-COVID C5a ≈ **0.65 nM** — MCs ARE activated
+   - C3aR EC50 = **23.57 nM** — much lower potency; dominated by C5aR1 at physiological concentrations
+   - PAR1 (thrombin) EC50 ≈ **0.1 nM** — very potent, but subject to GRK desensitisation within 30 min
+   - GRK2/3 desensitisation: PAR1 signalling declines ~50% within 30 min of sustained thrombin (model with exponential decay of PAR1_weight)
+
+2. **Mediator kinetics (set time constants correctly)**
+   - Histamine: peaks 5–6 min post-degranulation; t½ ≈ **12 min** (6%/min elimination); Vd = 59 L
+   - Tryptase: peaks **15 min**; active enzyme t½ ≈ 20–30 min
+   - Tryptase → C3a: detectable at **20 min**; → C5a: at **40 min** (Fukuoka 2008)
+   - These delays are fast relative to the day-scale simulation — model them as feedforward gain, not explicit delay ODEs
+
+3. **Tryptase-complement feedforward (the amplification loop)**
+   - Tryptase directly cleaves C3 (→ C3a) and C5 (→ C5a): `tryptase_C3_cleavage_kcat = 0.015`, `tryptase_C5_cleavage_kcat = 0.005`
+   - This loop MUST be bounded: degranulation saturates (DG → 1) and PAR1 desensitises
+   - If `tryptase_feedback_boundedness_check` fails, reduce `tryptase_C3/C5_cleavage_kcat`
+
+4. **Perivascular density (tissue-specific)**
+   - Dura perivascular: **17 cells/mm²** (Scher et al. 2023 Nature Neuroscience)
+   - This is high relative to other CNS regions — justifies strong local MC effect on BBB
+   - `cells_per_mL_tissue = 1e4` is a reasonable default; vary between 1e3 and 1e5 to test density sensitivity
+
+5. **MC C3 autocrine production**
+   - Basal: **17 ng/10⁶ cells/6 days** ≈ 2.83 ng/10⁶ cells/day
+   - **7–10× amplified** by TNF-α/IL-4 (midpoint 8.5×)
+   - This provides a substrate for the tryptase-C3 feedforward even without systemic C3
+
+6. **MCAS subtype consideration**
+   - NOT all long-COVID patients have MC activation — Wechsler 2022 AUC = 0.84 (good but not universal)
+   - Lenning 2024 (n=48): no significant tryptase elevation (p = 0.93) — represents non-MCAS subtype
+   - The model should be able to produce BOTH phenotypes by varying `cells_per_mL_tissue`
+
+7. **Famotidine clinical anchor**
+   - Momtazmanesh 2023 (Sci Rep): famotidine 40 mg BID × 4 weeks → improved MMSE and MoCA (p < 0.001)
+   - This is the primary clinical validation target for MC interventions
+   - The model must show histamine reduction improving neurological outcomes
+
+### What NOT to do
+
+- **Do not set C5aR1_EC50_nM below 0.1 nM** — this is supraphysiological and will cause numeric overflow in Hill functions
+- **Do not ignore GRK desensitisation** — PAR1 is not tonically activated; GRK limits chronic thrombin signalling
+- **Do not model tryptase with a positive feedback gain > 10** — the loop must saturate before tryptase_feedback_boundedness_check flags it
 
 ---
 
@@ -137,6 +189,15 @@ Each experiment should change ONE thing at a time. Proposed progression:
 - Add microglial polarization (M1/M2 dynamic) from neuroinflammation.py
 - Test Hill-function vs. mass-action kinetics for complement activation
 
+**Phase D — Mast cell integration** (after G3 checkpoint):
+- Import and wire `run_mast_cell_module()` from `src/mechanistic/mast_cell_module.py`
+- Connect outputs: `MC_histamine_BBB_factor` → `bbb_ode_system`, `MC_tryptase_nM` → C5a forcing
+- Tune `cells_per_mL_tissue` to reproduce Wechsler 2022 tryptase AUC = 0.84 in MCAS subtype
+- Test famotidine 40 mg BID: `apply_famotidine(params, dose_mg=40)` — target MMSE/MoCA improvement
+- Test dual H1H2 blockade: `apply_h1h2_dual_blockade(params)` — compare vs. famotidine alone
+- Test MC stabiliser: `apply_mc_stabilizer(params, 'cromolyn')` — expect ~60% DG reduction
+- See `MC_PROPOSALS` in `orchestrator.py` for additional structured hypotheses
+
 ---
 
 ## Experiment loop
@@ -177,8 +238,18 @@ Present: what changed, why, what the score did.
 Present: results.tsv summary, current best score, proposed next direction.
 Include: `python orchestrator.py --dashboard`
 
+**G3b — After wiring the mast cell module**
+(adding `run_mast_cell_module()` to `simulate.py` for the first time)
+Present: MC_R_act steady-state, MC_DG trajectory, whether `mc_activation_threshold_check` passes,
+and whether the tryptase feedforward is bounded.
+
+**G3c — After first MC intervention simulation**
+Present: famotidine vs. baseline composite_score comparison,
+histamine trajectory reduction, BBB_permeability endpoint change.
+Compare against Momtazmanesh 2023 (MMSE/MoCA p < 0.001) as qualitative anchor.
+
 **G4 — Before running any intervention simulation**
-(complement inhibition, anticoagulation, etc.)
+(complement inhibition, anticoagulation, MC stabilisers, etc.)
 Present: model validation status, biological plausibility assessment,
 which intervention you propose testing first and why.
 
@@ -264,3 +335,9 @@ If stuck after 5 failed experiments:
 - Ye et al., PLOS Comp Biol 2022: COVID-adapted coagulation ODE model
 - Hockin-Mann (BIOMD335): coagulation SBML base model
 - Liu2011 (BIOMD303): complement SBML base model
+- Baillie et al., Med 2024: long-COVID C5a ~0.65 nM exceeds MC activation threshold (0.47 nM)
+- Fukuoka et al., Allergol Int 2008: tryptase cleaves C3/C5 — C3a at 20 min, C5a at 40 min
+- Wechsler et al., JACI 2022: active tryptase AUC = 0.84 for PASC diagnosis
+- Momtazmanesh et al., Sci Rep 2023: famotidine 40 mg BID improves MMSE/MoCA (p < 0.001)
+- Theoharides et al., JACI 2021: mast cells in COVID-19 neurological complications
+- Scher et al., Nature Neuroscience 2023: 17 perivascular mast cells/mm² in human dura

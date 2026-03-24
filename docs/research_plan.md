@@ -199,6 +199,63 @@ This eliminates the need to build a custom LLM-simulation interface from scratch
 
 ---
 
+## Phase 2b — mast cell module integration (weeks 5–8)
+
+### Why a dedicated phase
+
+The mast cell module is not a simple parameter change — it introduces a **new topological node** that closes the complement-coagulation feedback loop through a biologically distinct mechanism. The feedforward through tryptase (C3/C5 cleavage) creates a second positive loop that can sustain complement dysregulation independently of continued viral trigger. This warrants a dedicated integration phase between the BBB assembly (Phase 2) and Geneformer perturbation (Phase 3).
+
+### Implementation
+
+The 4-ODE mast cell module is implemented in `src/mechanistic/mast_cell_module.py`:
+
+- **State variables**: R_act (receptor activation, weighted C5aR1/C3aR/PAR1), Ca_i (intracellular Ca²⁺, μM), DG (degranulation fraction), H (free histamine, nM)
+- **Derived mediators**: tryptase (nM), heparin (U/mL), MC C3 autocrine (nM)
+- **Coupling outputs**: `get_MC_complement_feedback()`, `get_MC_coagulation_effect()`, `get_MC_BBB_effect()`, `get_MC_neuro_effect()`
+- **Therapeutic functions**: `apply_famotidine()`, `apply_h1h2_dual_blockade()`, `apply_mc_stabilizer()`, `apply_omalizumab()`
+
+### Autoresearch loop for Phase 2b
+
+```
+PROPOSE: LLM selects one of the MC_PROPOSALS from orchestrator.py
+SIMULATE: run_simulation() with mast cell module wired into simulate.py
+EVALUATE:
+  - mc_activation_threshold_check: MC_R_act late-state > 0.30 (C5a > 0.47 nM EC50)
+  - tryptase_feedback_boundedness_check: amplification ratio < 10
+  - composite_score includes 0.1*mc_activation + 0.1*mc_tryptase_bounded
+HUMAN CHECKPOINTS (from program.md):
+  G3b — after first wiring of run_mast_cell_module() in simulate.py
+  G3c — after first famotidine intervention simulation
+```
+
+### Clinical validation benchmarks for Phase 2b
+
+| Target metric | Reference value | Source |
+|---|---|---|
+| MC_R_act late-state | 0.4–0.7 (MCAS subtype) | Baillie 2024 (C5a 0.65 nM > EC50 0.47 nM) |
+| Active tryptase AUC | 0.84 (PASC vs. recovered) | Wechsler et al. JACI 2022 |
+| Famotidine MMSE/MoCA | p < 0.001 improvement | Momtazmanesh et al. Sci Rep 2023 |
+| MC-off subtype (no tryptase) | MC_R_act < 0.1 when cells_per_mL=1e3 | Lenning 2024 (negative n=48) |
+| Tryptase t½ | 20–30 min (active enzyme) | Schwartz et al. 1987 |
+| C3a feedforward delay | 20 min | Fukuoka et al. 2008 |
+| C5a feedforward delay | 40 min | Fukuoka et al. 2008 |
+
+### Updated intervention menu for Phase 4 (including MC targets)
+
+| Intervention | Mechanism | MC relevance | Implementation |
+|---|---|---|---|
+| Eculizumab | Anti-C5 mAb | Reduces MC activation via C5aR1 | `covid_params.py` |
+| Avacopan | C5aR1 antagonist | Directly blocks MC C5aR1 | `covid_params.py` |
+| Anti-fibrin 5B8 | Fibrin neuroinflammation | Secondary MC via fibrin-MC crosstalk | `covid_params.py` |
+| Tocilizumab | Anti-IL-6R | Reduces MC C3 autocrine (TNF/IL-4 fold) | `covid_params.py` |
+| Heparin | Antithrombin | Partially offset by MC heparin release | `covid_params.py` |
+| **Famotidine** | **H2R antagonist** | **Blocks MC histamine CNS effects** | `mast_cell_module.apply_famotidine()` |
+| **Dual H1/H2** | **H1R + H2R block** | **Broader MC histamine block** | `mast_cell_module.apply_h1h2_dual_blockade()` |
+| **Cromolyn** | **MC stabiliser** | **Prevents degranulation** | `mast_cell_module.apply_mc_stabilizer()` |
+| **Omalizumab** | **Anti-IgE** | **Indirect MC effect** | `mast_cell_module.apply_omalizumab()` |
+
+---
+
 ## Phase 3 — foundation model perturbation predictions (weeks 5–10)
 
 ### Geneformer V2 setup
@@ -268,22 +325,31 @@ The Yang et al. dataset (GSE159812) provides brain endothelial cell transcriptom
 The integrated model has three coupled compartments:
 
 ```
-PLASMA COMPARTMENT          BBB COMPARTMENT           CNS COMPARTMENT
-├─ Complement ODEs          ├─ Endothelial cell       ├─ Microglia activation
-│  (Liu2011 + Caruso2020)   │  state model            │  (de novo ODEs)
-├─ Coagulation ODEs         ├─ Tight junction          ├─ Cytokine diffusion
-│  (Hockin-Mann/Wajima)     │  integrity ODEs         │  (TNF-α, IL-1β, IL-6)
-├─ Platelet activation      ├─ Permeability           ├─ Neuronal damage
-│  (Chatterjee extension)   │  function               │  markers
-└─ Cytokine production      └─ Leukocyte              └─ Complement in CNS
-                                transmigration             (local C3/C1q)
+PLASMA COMPARTMENT          PERIVASCULAR MC            BBB COMPARTMENT           CNS COMPARTMENT
+├─ Complement ODEs          ├─ Receptor activation     ├─ Endothelial cell       ├─ Microglia activation
+│  (Liu2011 + Caruso2020)   │  (C5aR1/C3aR/PAR1)      │  state model            │  (de novo ODEs)
+├─ Coagulation ODEs         ├─ Calcium dynamics        ├─ Tight junction          ├─ Cytokine diffusion
+│  (Hockin-Mann/Wajima)     │  (IP3R/CRAC)             │  integrity ODEs         │  (TNF-α, IL-1β, IL-6)
+├─ Platelet activation      ├─ Degranulation           ├─ Permeability           ├─ Neuronal damage
+│  (Chatterjee extension)   │  (histamine/tryptase)    │  function               │  markers
+└─ Cytokine production      └─ Heparin/C3 autocrine   └─ Leukocyte              └─ Complement in CNS
+                                                           transmigration             (local C3/C1q)
 
-Coupling edges (from Phase 1 causal DAG):
+Coupling edges (from Phase 1 causal DAG + Phase 2b mast cell):
+  Complement C5a ──→ MC C5aR1 activation ──→ degranulation
+  Complement C3a ──→ MC C3aR activation ──→ degranulation (additive)
+  Thrombin ──→ MC PAR1 activation ──→ degranulation (+ GRK desensitisation)
+  MC tryptase ──→ C3/C5 cleavage ──→ MORE complement (feedforward loop)
+  MC C3 autocrine ──→ tryptase substrate (sustains loop without viral input)
+  MC histamine (H1R) ──→ BBB tight junction disruption ↑
+  MC tryptase (PAR2) ──→ MMP-9 → TJ protein cleavage ↑
+  MC heparin ──→ partial thrombin inhibition (counterweight)
   Complement C5a ──→ BBB permeability ↑
   Complement MAC ──→ Endothelial activation ──→ TF expression ↑
   Thrombin ──→ C3/C5 cleavage (bypass) ──→ More complement
   Thrombin ──→ PAR1 on endothelium ──→ BBB permeability ↑
   BBB permeability ──→ Plasma proteins enter CNS ──→ Neuroinflammation
+  Microglial TNF-α ──→ MC C3 secretion ×8.5 (TNF-driven autocrine)
   Microglial cytokines ──→ Further BBB damage (positive feedback)
 ```
 
@@ -348,7 +414,8 @@ Python environment:
 ├── langchain + langgraph  # LLM orchestration
 ├── scanpy + anndata       # scRNA-seq processing
 ├── bayesian-optimization  # Inner loop parameter tuning
-└── baybe                  # Bayesian experiment design
+├── baybe                  # Bayesian experiment design
+└── pysb                   # PySB rule-based MC signalling (optional; for BioNetGen BNGL export)
 
 Hardware minimum: 
   - 1× RTX 3090/4090 (24GB) for Geneformer inference
@@ -386,22 +453,26 @@ Hardware minimum:
 | Brain scRNA-seq | GEO: GSE159812 | GEO download |
 | BioModels coagulation | BIOMD0000000335, 339, 365 | `load_biomodel()` |
 | BioModels complement | BIOMD0000000303, MODEL2206230002 | `load_biomodel()` |
+| BioNetGen/BNGL | `github.com/RuleWorld/bionetgen` | For MC rule-based model (optional) |
+| PySB | `pysb.org` / `github.com/pysb/pysb` | Python rule-based systems biology |
 
 ---
 
 ## Human-in-the-loop checkpoints and approval gates
 
-The plan defines **7 explicit approval checkpoints** where the LLM pauses and presents findings for human review:
+The plan defines **9 explicit approval checkpoints** where the LLM pauses and presents findings for human review:
 
 | Gate | Phase | Decision | Criteria |
 |---|---|---|---|
 | **G1** | End of Phase 1 | Approve consensus causal DAG | DAG passes biological plausibility review; key complement→coagulation→endothelial edges present |
 | **G2** | Phase 2 start | Approve SBML model selection | Confirm Hockin-Mann + Liu2011 as base models; approve COVID parameter ranges |
 | **G3** | Phase 2 mid | Approve BBB module design | Review de novo ODE equations for tight junction disruption |
-| **G4** | Phase 2 end | Approve coupled model | Full 3-compartment model reproduces qualitative clinical trajectory |
-| **G5** | Phase 3 | Approve Geneformer predictions | Review top gene hits for biological plausibility; approve additions to ODE model |
-| **G6** | Phase 4 mid | Approve intervention shortlist | Review top 5 therapeutic interventions for clinical relevance |
-| **G7** | Phase 4 end | Approve final model and ranking | Full model with UQ passes all validation criteria |
+| **G3b** | Phase 2b | Approve MC module wiring | MC_R_act > 0.3 in steady state; tryptase bounded; mc_activation_threshold_check passes |
+| **G3c** | Phase 2b | Approve first MC intervention | Famotidine reduces MC_histamine_nM; BBB_permeability endpoint decreases; consistent with Momtazmanesh 2023 |
+| **G4** | Phase 2 end | Approve coupled model | Full 4-compartment model (plasma+MC+BBB+CNS) reproduces qualitative clinical trajectory |
+| **G5** | Phase 3 | Approve Geneformer predictions | Review top gene hits for biological plausibility; MC genes (KIT, TPSAB1, C5AR1) show expected shifts |
+| **G6** | Phase 4 mid | Approve intervention shortlist | Review top 5 therapeutic interventions including MC-targeted agents for clinical relevance |
+| **G7** | Phase 4 end | Approve final model and ranking | Full model with UQ passes all validation criteria; MC subtype produces distinct tryptase trajectory |
 
 Between checkpoints, the inner loop runs autonomously. The LLM logs every experiment to `results.tsv` with git commits. The human can inspect the log at any time but only needs to actively review at gates.
 
@@ -417,4 +488,6 @@ The key risk is the **BBB module**, which must be built from scratch since no SB
 
 ## Conclusion
 
-This plan transforms an intractable multi-scale modeling problem into a structured sequence of automatable steps, each with clear inputs, outputs, and evaluation criteria. The most important immediate actions are downloading the Zurich Cohort data from Mendeley, installing BasiCO and causal-learn, and building the LangGraph autoresearch controller on top of Talk2BioModels' existing tool suite. Within 14 weeks, the pipeline should produce a ranked list of therapeutic interventions — complement inhibitors, anti-fibrin agents, or combinations — predicted to most effectively break the thromboinflammatory cycle driving long-COVID neuroinflammation. The model's predictions, with conformal uncertainty bands, would directly inform clinical trial design for interventions like eculizumab or avacopan in neurological long-COVID, an area where no computational guidance currently exists.
+This plan transforms an intractable multi-scale modeling problem into a structured sequence of automatable steps, each with clear inputs, outputs, and evaluation criteria. The most important immediate actions are downloading the Zurich Cohort data from Mendeley, installing BasiCO and causal-learn, and building the LangGraph autoresearch controller on top of Talk2BioModels' existing tool suite. Within 14 weeks, the pipeline should produce a ranked list of therapeutic interventions — complement inhibitors, anti-fibrin agents, mast-cell-targeted agents (famotidine, cromolyn, dual H1/H2 blockade), or combinations — predicted to most effectively break the thromboinflammatory cycle driving long-COVID neuroinflammation. The model's predictions, with conformal uncertainty bands, would directly inform clinical trial design for interventions like eculizumab or avacopan in neurological long-COVID, and provide the first computational basis for stratifying patients into MC-dominant versus non-MC subtypes before treatment — an area where no computational guidance currently exists.
+
+The addition of the mast cell module (Phase 2b) represents a critical upgrade: it closes the complement loop through tryptase-mediated C3/C5 cleavage, explains why circulating C5a levels in long-COVID (0.65 nM, Baillie 2024) persistently exceed the MC activation threshold (0.47 nM EC50), and provides a biologically grounded mechanism for the cognitive improvements seen with famotidine (Momtazmanesh 2023). No existing long-COVID computational model includes this node.

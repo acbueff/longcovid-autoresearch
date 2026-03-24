@@ -26,6 +26,71 @@ from config import RESULTS_TSV, RUN_LOG, MAX_OUTER_ITERATIONS, SIMULATION_TIME_B
 
 RESULTS_HEADER = ["commit", "composite_score", "rmse", "bounds_pass", "bistability", "status", "description"]
 
+# =============================================================================
+# MAST CELL PROPOSAL LIBRARY
+# These proposal strings are injected into the agent's context to guide
+# experimentation focused on the mast cell activation axis.
+# =============================================================================
+
+MC_PROPOSALS = [
+    # Phase 2b: integrate MC module
+    "Add mast_cell_module import and call run_mast_cell_module() with C5a/C3a/thrombin forcing; "
+    "pipe MC_histamine_BBB_factor and MC_tryptase_TJ_factor into bbb_ode_system.",
+
+    "Tune mast cell receptor weights (C5aR1_weight, C3aR_weight, PAR1_weight) so that "
+    "MC_R_act late-state is 0.4-0.6 under long-COVID C5a levels (~0.65 nM).",
+
+    "Add tryptase feedforward: multiply C5a_nM_traj by (1 + 0.01*MC_tryptase_nM) before "
+    "passing to complement module; verify tryptase_feedback_boundedness_check passes.",
+
+    "Test MC stabiliser intervention: apply apply_mc_stabilizer(params, 'cromolyn') and "
+    "check whether BBB_permeability endpoint decreases by ≥15%.",
+
+    "Test famotidine 40mg BID: apply apply_famotidine(params, dose_mg=40) and verify "
+    "MC_histamine_nM late-state decreases and BBB_permeability improves.",
+
+    "Test dual H1H2 blockade: apply apply_h1h2_dual_blockade(params) and compare "
+    "composite_score versus famotidine-only.",
+
+    "Add MC autocrine C3 secretion to complement forcing: MC_C3_release_nM adds to "
+    "C3_activation_rate_multiplier; this closes the tryptase-C3a feedforward loop.",
+
+    "Vary cells_per_mL_tissue (1e3 to 1e5) and check how perivascular density affects "
+    "bistability_score — low density should produce monostable resolution.",
+
+    "Add GRK desensitisation dynamics: reduce PAR1_weight by 50% after day 3 to model "
+    "chronic thrombin-driven PAR1 downregulation.",
+
+    "Test omalizumab: apply apply_omalizumab(params) and compare MC_DG late-state "
+    "versus baseline — expect ~25% degranulation reduction.",
+]
+
+# Ensembl IDs for Geneformer in silico perturbation — mast cell genes
+# Source: HGNC, Ensembl GRCh38; all confirmed MC-expressed in tissue atlases
+MC_GENES_TO_PERTURB = {
+    # Identity / lineage
+    "KIT":    "ENSG00000157404",   # c-Kit (SCF receptor); master MC survival/proliferation
+    "TPSAB1": "ENSG00000172236",   # Tryptase alpha/beta 1; dense granule serine protease
+    "TPSB2":  "ENSG00000172244",   # Tryptase beta 2; functional isoform (active enzyme)
+    "CMA1":   "ENSG00000173894",   # Chymase 1; converts Ang I → Ang II; cleaves SCF
+    "CPA3":   "ENSG00000163751",   # Carboxypeptidase A3; co-stored with tryptase
+    # IgE / allergen axis (less relevant here but included for completeness)
+    "FCER1A": "ENSG00000179639",   # FcεRIα; high-affinity IgE receptor
+    # Complement receptors
+    "C3AR1":  "ENSG00000171860",   # C3a receptor 1
+    "C5AR1":  "ENSG00000197405",   # C5a receptor 1 (CD88)
+    # Histamine biology
+    "HRH1":   "ENSG00000196639",   # Histamine H1 receptor (vascular)
+    "HRH2":   "ENSG00000183044",   # Histamine H2 receptor (CNS/gastric)
+    "HRH4":   "ENSG00000134489",   # Histamine H4 receptor (MC autocrine)
+    # Thrombin receptor
+    "F2R":    "ENSG00000181104",   # PAR1 (protease-activated receptor 1)
+    "F2RL1":  "ENSG00000164251",   # PAR2 (tryptase receptor on endothelia)
+    # Mediator synthesis
+    "HDC":    "ENSG00000140287",   # Histidine decarboxylase; histamine synthesis
+    "PTGDS":  "ENSG00000107317",   # Prostaglandin D2 synthase; PGD2 production
+}
+
 
 def parse_scores_from_log(log_path: str) -> dict | None:
     """

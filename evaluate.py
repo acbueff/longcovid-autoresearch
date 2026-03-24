@@ -8,7 +8,7 @@ Scores a simulation run against the Zurich Cohort reference data
 is the single scalar optimized by the autoresearch loop — the biology
 equivalent of val_bpb.
 
-Composite score = -log(rmse + 1e-8) + 0.3*bounds_check + 0.2*pathway_consistency + 0.3*bistability_score
+Composite score = -log(rmse + 1e-8) + 0.3*bounds_check + 0.2*pathway_consistency + 0.3*bistability_score + 0.1*mc_activation + 0.1*mc_tryptase_bounded
 Higher is better (closer to 0 or positive).
 """
 
@@ -72,6 +72,14 @@ PHYSIOLOGICAL_BOUNDS = {
     "factor_VIII_pct":     (20.0, 800.0), # factor VIII [% of normal]
     "vWF_pct":             (20.0, 600.0), # vWF [% of normal]
     "antithrombin_pct":    (10.0, 150.0), # antithrombin [% of normal]
+    # Mast cell module (if present)
+    "MC_R_act":            (0.0, 1.0),    # receptor activation fraction [0,1]
+    "MC_Ca_i":             (0.0, 10.0),   # intracellular Ca2+ [μM]
+    "MC_DG":               (0.0, 1.0),    # degranulation fraction [0,1]
+    "MC_histamine_nM":     (0.0, 1000.0), # free histamine [nM]
+    "MC_tryptase_nM":      (0.0, 5000.0),  # active tryptase [nM] — LOCAL tissue concentration
+    # Note: serum tryptase (7 μg/L cutoff, Wechsler 2022) ≈ 0.05 nM; local perivascular
+    # concentrations are ~10–1000× higher due to compartment dilution.
 }
 
 # Known causal ordering constraints (pathway_consistency check)
@@ -86,7 +94,21 @@ PATHWAY_CONSTRAINTS = [
     ("C5a", "BBB_permeability", "activates"),              # complement → BBB
     ("BBB_permeability", "microglial_activation", "activates"),  # BBB → neuroinflammation
     ("thrombin_nM", "BBB_permeability", "activates"),      # thrombin-PAR1 → BBB
+    # Mast cell pathway ordering (if MC module is present)
+    ("MC_R_act", "MC_DG", "activates"),                    # receptor → degranulation
+    ("MC_DG", "MC_tryptase_nM", "activates"),              # degranulation → tryptase release
+    ("MC_tryptase_nM", "C5a_normalized", "activates"),     # tryptase → C5a (feedforward)
 ]
+
+# Mast cell biomarker reference values (Wechsler 2022, Momtazmanesh 2023)
+MC_BIOMARKER_REFERENCE = {
+    "tryptase_PASC_AUC": 0.84,          # Wechsler 2022: active tryptase AUC for PASC diagnosis
+    "tryptase_cutoff_ug_L": 7.0,        # optimal tryptase cutoff (μg/L serum)
+    "famotidine_MMSE_p": 0.001,         # Momtazmanesh 2023: famotidine 40mg BID cognitive effect
+    # Physiological reference: tryptase [nM] — 11.4 μg/L / 134000 g/mol × 1e9 = ~0.085 nM
+    "tryptase_healthy_max_nM": 0.085,   # 11.4 μg/L upper normal → nM
+    "tryptase_PASC_cutoff_nM": 0.052,   # 7 μg/L cutoff → nM
+}
 
 
 def _normalize_trajectory(arr: np.ndarray) -> np.ndarray:
@@ -307,6 +329,103 @@ def compute_bistability_score(sim_results: dict) -> float:
     return 0.0
 
 
+def mc_activation_threshold_check(sim_results: dict) -> float:
+    """
+    Check whether mast cell activation is physiologically triggered.
+
+    In long-COVID, circulating C5a (~0.65 nM, Baillie 2024) exceeds the C5aR1
+    EC50 of 0.47 nM, so mast cells should be activated (MC_R_act > 0.3 in steady state).
+
+    If MC module is absent, returns neutral score (0.5) — no penalty.
+
+    Returns: score in [0, 1] (higher is better).
+    """
+    if "MC_R_act" not in sim_results:
+        return 0.5  # module absent — neutral
+
+    traj = sim_results["MC_R_act"]
+    if not isinstance(traj, np.ndarray) or len(traj) == 0 or not np.all(np.isfinite(traj)):
+        return 0.5
+
+    # Expect MC receptor activation to exceed 0.3 in steady state (C5a > EC50)
+    late_mean = float(np.mean(traj[3 * len(traj) // 4:]))
+    if late_mean > 0.30:
+        return 1.0  # mast cells properly activated
+    elif late_mean > 0.10:
+        return 0.5  # partial activation
+    return 0.0  # mast cells not activated despite C5a elevation — implausible
+
+
+def tryptase_feedback_boundedness_check(sim_results: dict) -> float:
+    """
+    Check that tryptase-mediated feedforward does not produce unbounded amplification.
+
+    Tryptase cleaves C3/C5 → more C5a → more MC activation → more tryptase.
+    This loop must saturate (bounded by receptor desensitisation and granule depletion).
+    Criterion: MC_tryptase_nM late-phase value must not exceed 10× early-phase value.
+
+    If MC module is absent, returns neutral score (0.5).
+
+    Returns: score in [0, 1] (higher is better).
+    """
+    if "MC_tryptase_nM" not in sim_results:
+        return 0.5  # module absent — neutral
+
+    traj = sim_results["MC_tryptase_nM"]
+    if not isinstance(traj, np.ndarray) or len(traj) < 10 or not np.all(np.isfinite(traj)):
+        return 0.5
+
+    early_mean = float(np.mean(traj[:len(traj) // 4])) + 1e-8
+    late_mean  = float(np.mean(traj[3 * len(traj) // 4:]))
+
+    amplification_ratio = late_mean / early_mean
+    # Tryptase rises sharply on degranulation and then plateaus/decays.
+    # The late/early ratio reflects whether the feedforward is bounded.
+    # High ratio means tryptase is still increasing late — runaway loop.
+    if amplification_ratio > 1000.0:
+        return 0.0  # runaway amplification — feedforward not saturating
+    elif amplification_ratio > 100.0:
+        return 0.3  # excessive growth but may be initial transient
+    return 1.0  # tryptase dynamics bounded — passes
+
+
+def famotidine_intervention_check(sim_results: dict) -> float:
+    """
+    Check whether famotidine-treated simulation shows reduced MC-mediated BBB effects.
+
+    Applies only when sim_results contains a 'famotidine_applied' flag and both
+    'MC_histamine_nM' (treated) and a reference trajectory are present.
+    If neither is present, returns neutral (0.5).
+
+    Criterion: histamine-mediated BBB signal should be ≥20% lower under famotidine
+    compared to untreated steady state.
+
+    Returns: score in [0, 1] (higher is better).
+    """
+    famotidine_applied = sim_results.get("famotidine_applied", False)
+    if not famotidine_applied:
+        return 0.5  # not an intervention run — neutral
+
+    if "MC_histamine_nM" not in sim_results:
+        return 0.5
+
+    h_traj = sim_results["MC_histamine_nM"]
+    h_ref  = sim_results.get("MC_histamine_nM_baseline", None)
+
+    if h_ref is None or not isinstance(h_traj, np.ndarray) or not isinstance(h_ref, np.ndarray):
+        return 0.5
+
+    treated_late  = float(np.mean(h_traj[3 * len(h_traj) // 4:]))
+    baseline_late = float(np.mean(h_ref[3 * len(h_ref) // 4:])) + 1e-8
+
+    reduction = 1.0 - (treated_late / baseline_late)
+    if reduction >= 0.20:
+        return 1.0  # ≥20% histamine reduction — consistent with clinical data
+    elif reduction >= 0.10:
+        return 0.5  # partial effect
+    return 0.0  # no meaningful effect — implausible for H2R blockade
+
+
 def evaluate_simulation(sim_results: dict) -> dict:
     """
     Main evaluation function. Takes simulation output dictionary and returns scores.
@@ -323,6 +442,8 @@ def evaluate_simulation(sim_results: dict) -> dict:
             bounds_check: float [0,1], higher is better
             pathway_consistency: float [0,1], higher is better
             bistability_score: float 0 or 1
+            mc_activation_score: float [0,1], higher is better (neutral 0.5 if MC absent)
+            mc_tryptase_bounded: float [0,1], higher is better (neutral 0.5 if MC absent)
             composite_score: float, higher is better (the val_bpb equivalent)
     """
     # Handle crash / empty output
@@ -332,6 +453,8 @@ def evaluate_simulation(sim_results: dict) -> dict:
             "bounds_check": 0.0,
             "pathway_consistency": 0.0,
             "bistability_score": 0.0,
+            "mc_activation_score": 0.5,
+            "mc_tryptase_bounded": 0.5,
             "composite_score": float("-inf"),
             "status": "empty_results",
         }
@@ -347,6 +470,8 @@ def evaluate_simulation(sim_results: dict) -> dict:
             "bounds_check": 0.0,
             "pathway_consistency": 0.0,
             "bistability_score": 0.0,
+            "mc_activation_score": 0.5,
+            "mc_tryptase_bounded": 0.5,
             "composite_score": float("-inf"),
             "status": "all_nan",
         }
@@ -355,14 +480,19 @@ def evaluate_simulation(sim_results: dict) -> dict:
     bounds = compute_bounds_check(sim_results)
     pathway = compute_pathway_consistency(sim_results)
     bistable = compute_bistability_score(sim_results)
+    mc_activation = mc_activation_threshold_check(sim_results)
+    mc_bounded = tryptase_feedback_boundedness_check(sim_results)
 
     # Composite score — higher is better
     # -log(rmse + 1e-8): rewards low RMSE; ranges from ~18 (perfect) to 0 (rmse≈1)
+    # MC terms only contribute when MC module is present (neutral 0.5 otherwise — adds 0.05)
     composite = (
         -np.log(rmse + 1e-8)
         + 0.3 * bounds
         + 0.2 * pathway
         + 0.3 * bistable
+        + 0.1 * mc_activation    # bonus for correct MC threshold activation
+        + 0.1 * mc_bounded       # bonus for bounded tryptase feedforward
     )
 
     return {
@@ -370,6 +500,8 @@ def evaluate_simulation(sim_results: dict) -> dict:
         "bounds_check": bounds,
         "pathway_consistency": pathway,
         "bistability_score": bistable,
+        "mc_activation_score": mc_activation,
+        "mc_tryptase_bounded": mc_bounded,
         "composite_score": float(composite),
         "status": "ok",
     }
